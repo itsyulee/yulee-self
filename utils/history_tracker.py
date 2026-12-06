@@ -19,16 +19,43 @@ import json
 import os
 import time
 import sqlite3
+import threading
 from datetime import datetime
 import calendar
 
 HISTORY_FILE = 'data/yulee_history.db'
 LEGACY_HISTORY_FILE = 'data/history.json'
 
+_db_lock = threading.RLock()
+_shared_conn = None
+_shared_db_path = None
+_active_sess_cache = {"path": None, "id": None}
+
+def _resolve_db_path():
+    return os.path.abspath(HISTORY_FILE)
+
 def get_db():
-    conn = sqlite3.connect(HISTORY_FILE, check_same_thread=False)
+    os.makedirs(os.path.dirname(_resolve_db_path()), exist_ok=True)
+    conn = sqlite3.connect(HISTORY_FILE, timeout=10, check_same_thread=False)
     conn.execute('pragma journal_mode=wal')
+    conn.execute('pragma synchronous=normal')
     return conn
+
+def _get_shared_db():
+    global _shared_conn, _shared_db_path
+    target = _resolve_db_path()
+    if _shared_conn is None or _shared_db_path != target:
+        if _shared_conn is not None:
+            try:
+                _shared_conn.close()
+            except Exception:
+                pass
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        _shared_conn = sqlite3.connect(target, timeout=10, check_same_thread=False)
+        _shared_conn.execute('pragma journal_mode=wal')
+        _shared_conn.execute('pragma synchronous=normal')
+        _shared_db_path = target
+    return _shared_conn
 
 def init_db():
     conn = get_db()
@@ -113,73 +140,86 @@ def load_history():
     return {} 
 
 def start_session(history_data=None):
-    conn = get_db()
-    c = conn.cursor()
-    date_str = datetime.now().strftime("%Y-%m-%d")
-    time_str = datetime.now().strftime("%H:%M:%S")
+    with _db_lock:
+        conn = _get_shared_db()
+        c = conn.cursor()
+        date_str = datetime.now().strftime("%Y-%m-%d")
+        time_str = datetime.now().strftime("%H:%M:%S")
 
-    c.execute('UPDATE sessions SET end_time = ? WHERE end_time IS NULL', (time_str,))
-    
-    c.execute('''
-        INSERT INTO sessions (date, start_time)
-        VALUES (?, ?)
-    ''', (date_str, time_str))
-    
-    session_id = c.lastrowid
-    conn.commit()
-    conn.close()
-    
+        c.execute('UPDATE sessions SET end_time = ? WHERE end_time IS NULL', (time_str,))
+        c.execute('''
+            INSERT INTO sessions (date, start_time)
+            VALUES (?, ?)
+        ''', (date_str, time_str))
+
+        session_id = c.lastrowid
+        conn.commit()
+        _active_sess_cache["path"] = _resolve_db_path()
+        _active_sess_cache["id"] = session_id
+
     return {"id": session_id, "date": date_str, "start_time": time_str, "stats": {"hunts": 0, "battles": 0, "commands": 0, "captchas": 0}}
 
 def end_session(history_data=None):
-    conn = get_db()
-    c = conn.cursor()
-    time_str = datetime.now().strftime("%H:%M:%S")
-    c.execute('UPDATE sessions SET end_time = ? WHERE end_time IS NULL', (time_str,))
-    conn.commit()
-    conn.close()
+    global _shared_conn, _shared_db_path
+    with _db_lock:
+        conn = _get_shared_db()
+        c = conn.cursor()
+        time_str = datetime.now().strftime("%H:%M:%S")
+        c.execute('UPDATE sessions SET end_time = ? WHERE end_time IS NULL', (time_str,))
+        conn.commit()
+        _active_sess_cache["id"] = None
+        try:
+            conn.close()
+        except Exception:
+            pass
+        _shared_conn = None
+        _shared_db_path = None
 
 def _ensure_active_session(c):
+    curr_path = _resolve_db_path()
+    if _active_sess_cache["path"] == curr_path and _active_sess_cache["id"] is not None:
+        return _active_sess_cache["id"]
     date_str = datetime.now().strftime("%Y-%m-%d")
     c.execute('SELECT id FROM sessions WHERE end_time IS NULL ORDER BY id DESC LIMIT 1')
     row = c.fetchone()
     if not row:
         time_str = datetime.now().strftime("%H:%M:%S")
         c.execute('INSERT INTO sessions (date, start_time) VALUES (?, ?)', (date_str, time_str))
-        return c.lastrowid
-    return row[0]
+        sess_id = c.lastrowid
+    else:
+        sess_id = row[0]
+    _active_sess_cache["path"] = curr_path
+    _active_sess_cache["id"] = sess_id
+    return sess_id
 
 def track_command(history_data=None, cmd_type=None):
-    if not cmd_type: return
-    conn = get_db()
-    c = conn.cursor()
-    sess_id = _ensure_active_session(c)
-    
-    c.execute('UPDATE sessions SET commands = commands + 1 WHERE id = ?', (sess_id,))
-    
-    if cmd_type == 'hunt':
-        c.execute('UPDATE sessions SET hunts = hunts + 1 WHERE id = ?', (sess_id,))
-    elif cmd_type == 'battle':
-        c.execute('UPDATE sessions SET battles = battles + 1 WHERE id = ?', (sess_id,))
-    elif cmd_type == 'captcha':
-        c.execute('UPDATE sessions SET captchas = captchas + 1 WHERE id = ?', (sess_id,))
-        
-    conn.commit()
-    conn.close()
+    if not cmd_type:
+        return
+    with _db_lock:
+        conn = _get_shared_db()
+        c = conn.cursor()
+        sess_id = _ensure_active_session(c)
+
+        if cmd_type == 'hunt':
+            c.execute('UPDATE sessions SET commands = commands + 1, hunts = hunts + 1 WHERE id = ?', (sess_id,))
+        elif cmd_type == 'battle':
+            c.execute('UPDATE sessions SET commands = commands + 1, battles = battles + 1 WHERE id = ?', (sess_id,))
+        elif cmd_type == 'captcha':
+            c.execute('UPDATE sessions SET commands = commands + 1, captchas = captchas + 1 WHERE id = ?', (sess_id,))
+        else:
+            c.execute('UPDATE sessions SET commands = commands + 1 WHERE id = ?', (sess_id,))
+
+        conn.commit()
 
 def track_cash(history_data=None, amount=0):
-    conn = get_db()
-    c = conn.cursor()
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    c.execute('INSERT INTO cash_history (timestamp, amount) VALUES (?, ?)', (timestamp, amount))
-    
-    c.execute('SELECT COUNT(*) FROM cash_history')
-    count = c.fetchone()[0]
-    if count > 100:
+    with _db_lock:
+        conn = _get_shared_db()
+        c = conn.cursor()
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        c.execute('INSERT INTO cash_history (timestamp, amount) VALUES (?, ?)', (timestamp, amount))
+
         c.execute('DELETE FROM cash_history WHERE id NOT IN (SELECT id FROM cash_history ORDER BY id DESC LIMIT 100)')
-        
-    conn.commit()
-    conn.close()
+        conn.commit()
 
 def get_session_stats(history_data=None):
     conn = get_db()

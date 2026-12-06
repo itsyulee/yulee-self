@@ -125,7 +125,15 @@ Desktop.ini
 *.db
 
 # Private multi-user service data and credentials
+.local/
+code_backup/
 data/service/
+data/boss_state*.json
+data/cp_state*.json
+data/stats*.json
+data/giveaway_db*.json
 config/auth.json
 config/accounts.json
 config/proxies.json
+config/settings_*.json
+config/giveaway_db*.json

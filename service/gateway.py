@@ -185,19 +185,23 @@ def create_app(data_root=None, manager_class=WorkerManager):
         if any(piece in ('.', '..', '') for piece in path.split('/')) or '\\' in path:
             abort(404)
         uid = g.user['id']
+        mutation = request.method in ('POST', 'DELETE') and (
+            path in ('accounts', 'accounts/config', 'proxies', 'proxies/assign') or
+            (path.startswith('proxies/') and request.method == 'DELETE'))
+        body = request.get_json(silent=True) if request.method != 'GET' else None
         try:
-            with manager.user_lock(uid):
+            if mutation:
+                with manager.user_lock(uid):
+                    response = manager.request(uid, request.method, 'api/' + path,
+                                               request.query_string, body)
+                    # A restart affects only the current login and applies new tokens/proxies immediately.
+                    if response.status_code < 300:
+                        manager.stop(uid)
+            else:
                 response = manager.request(uid, request.method, 'api/' + path,
-                                           request.query_string,
-                                           request.get_json(silent=True) if request.method != 'GET' else None)
-                # A restart affects only the current login and applies new tokens/proxies immediately.
-                mutation = request.method in ('POST', 'DELETE') and (
-                    path in ('accounts', 'accounts/config', 'proxies', 'proxies/assign') or
-                    (path.startswith('proxies/') and request.method == 'DELETE'))
-                if mutation and response.status_code < 300:
-                    manager.stop(uid)
-                return Response(response.content, status=response.status_code,
-                                content_type=response.headers.get('Content-Type', 'application/json'))
+                                           request.query_string, body)
+            return Response(response.content, status=response.status_code,
+                            content_type=response.headers.get('Content-Type', 'application/json'))
         except (requests.RequestException, RuntimeError) as error:
             app.logger.warning('Tenant worker unavailable for %s: %s', uid, type(error).__name__)
             return jsonify(success=False, status='error', message='Worker chưa sẵn sàng. Thử lại sau vài giây.'), 503

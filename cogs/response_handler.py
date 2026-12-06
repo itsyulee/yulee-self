@@ -129,7 +129,6 @@ class ResponseHandler(commands.Cog):
                         break
                     self.last_success_time[cmd_type] = now
                     if cmd_type == 'hunt':
-                        self.bot.stats['hunt_count'] = self.bot.stats.get('hunt_count', 0) + 1
                         self.bot.log("SUCCESS", f"Hunt confirmed for {self.bot.display_name}")
                         self._track_quest_progress("Manually hunt")
                         for q in self.bot.stats.get('quest_data', []):
@@ -173,7 +172,6 @@ class ResponseHandler(commands.Cog):
             now = time.time()
             if now - self.last_success_time.get('battle', 0) > 5.0:
                 self.last_success_time['battle'] = now
-                self.bot.stats['battle_count'] = self.bot.stats.get('battle_count', 0) + 1
                 self.bot.log("SUCCESS", f"Battle confirmed for {self.bot.display_name}")
                 if "wins!" in content:
                     self._track_quest_progress("battle with a friend")

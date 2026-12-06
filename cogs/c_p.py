@@ -31,12 +31,18 @@ class YuleeCursePray(commands.Cog):
         self.state_file = "data/cp_state.json"
         self.last_run = self._load_last_run()
 
+    def _state_key(self):
+        uid = getattr(self.bot, "user_id", None) or (
+            str(self.bot.user.id) if getattr(self.bot, "user", None) else "default"
+        )
+        return f"cp_last_run_{uid}"
+
     def _load_last_run(self):
         if os.path.exists(self.state_file):
             try:
                 with open(self.state_file, "r") as f:
                     data = json.load(f)
-                    return data.get("cp_last_run", 0)
+                    return data.get(self._state_key(), data.get("cp_last_run", 0))
             except:
                 pass
         return 0
@@ -49,6 +55,8 @@ class YuleeCursePray(commands.Cog):
                     data = json.load(f)
             except:
                 pass
+        data[self._state_key()] = self.last_run
+        os.makedirs(os.path.dirname(self.state_file), exist_ok=True)
         with open(self.state_file, "w") as f:
             json.dump(data, f)
 
@@ -66,7 +74,9 @@ class YuleeCursePray(commands.Cog):
             cfg = curse_cfg if choice == "curse" else pray_cfg
             
             raw_targets = cfg.get("targets", [])
-            if not isinstance(raw_targets, list):
+            if isinstance(raw_targets, str):
+                raw_targets = [t.strip() for t in re.split(r"[\s,]+", raw_targets) if t.strip()]
+            elif not isinstance(raw_targets, list):
                 raw_targets = [raw_targets]
                 
             targets = [str(t).strip() for t in raw_targets if t and str(t).strip()]

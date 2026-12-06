@@ -58,10 +58,10 @@ class Giveaway(commands.Cog):
         if isinstance(raw_channels, str):
             target_channels = [c.strip() for c in raw_channels.split(',') if c.strip().isdigit()]
         else:
-            target_channels = [str(c) for c in raw_channels if str(c).strip().isdigit()]
+            target_channels = [str(c).strip() for c in raw_channels if str(c).strip().isdigit()]
 
-        all_channels = [str(c) for c in self.bot.channels]
-        if str(message.channel.id) not in all_channels:
+        allowed_channels = target_channels if target_channels else [str(c) for c in self.bot.channels]
+        if str(message.channel.id) not in allowed_channels:
             return
 
         if not message.embeds: return
@@ -156,7 +156,7 @@ class Giveaway(commands.Cog):
         monitor_id = str(core_config.get('monitor_bot_id', '408785106942164992'))
         if str(message.author.id) != monitor_id: return
         
-        if not self.bot.is_ready(): return
+        if not getattr(self.bot, 'is_ready', False): return
         
         if self.bot.owo_user is None:
             self.bot.owo_user = message.author

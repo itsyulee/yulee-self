@@ -20,8 +20,10 @@ YuleeSelf-UwU - https://github.com/itsyulee/yulee-self
 import time
 import json
 import os
+import re
 import datetime
 from collections import deque
+from core.storage import write_json
 import utils.history_tracker as ht
 
 CODE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -81,6 +83,7 @@ def get_empty_stats():
         'session_hunt_count': 0,
         'session_battle_count': 0,
         'session_owo_count': 0,
+        'session_other_count': 0,
         'gambling_stats': {
             'total_wins': 0,
             'total_losses': 0,
@@ -125,9 +128,7 @@ def save_account_stats():
                 })
             }
         
-        os.makedirs('config', exist_ok=True)
-        with open(STATS_FILE, 'w') as f:
-            json.dump(serializable_stats, f, indent=4)
+        write_json(STATS_FILE, serializable_stats)
     except Exception as e:
         print(f"Error saving stats: {e}")
 
@@ -154,6 +155,7 @@ def load_account_stats():
                     new_st['session_hunt_count'] = 0
                     new_st['session_battle_count'] = 0
                     new_st['session_owo_count'] = 0
+                    new_st['session_other_count'] = 0
                     
                     account_stats[uid] = new_st
         except Exception as e:
@@ -200,29 +202,36 @@ def log_command(type, message, status="info", bot_name=None, bot_id=None):
         if type == "CMD":
             parts = message.split("Sent: ")
             if len(parts) > 1:
-                full_text = parts[1].lower().strip()
-                if full_text.startswith("owo "):
+                # Strip trailing typing duration suffix like " (1.37s)"
+                full_text = re.sub(r"\s*\(\d+(?:\.\d+)?s\)\s*$", "", parts[1].lower().strip())
+                if full_text.startswith(("owo ", "uwu ")):
                     cmd_parts = full_text.split()
                     cmd_text = cmd_parts[1] if len(cmd_parts) > 1 else "owo"
+                elif len(full_text) >= 2 and full_text[0] in ("o", "u") and full_text.split()[0] in ("oh", "ob", "uh", "ub", "ohb", "osc"):
+                    short_tok = full_text.split()[0][1:]
+                    cmd_text = short_tok
                 else:
-                    cmd_text = full_text.split()[0]
+                    cmd_text = full_text.split()[0] if full_text.split() else "other"
                 
                 if cmd_text in ["hunt", "h"]: 
                     cmd = "hunt"
                     st['hunt_count'] = st.get('hunt_count', 0) + 1
                     st['session_hunt_count'] = st.get('session_hunt_count', 0) + 1
-                elif cmd_text in ["battle", "b"]: 
+                elif cmd_text in ["battle", "b", "fight"]: 
                     cmd = "battle"
                     st['battle_count'] = st.get('battle_count', 0) + 1
                     st['session_battle_count'] = st.get('session_battle_count', 0) + 1
-                elif cmd_text == "owo" or full_text.strip() == "owo":
+                elif cmd_text in ["owo", "uwu"] or full_text.strip() in ["owo", "uwu"]:
                     cmd = "owo"
                     st['owo_count'] = st.get('owo_count', 0) + 1
                     st['session_owo_count'] = st.get('session_owo_count', 0) + 1
-                elif "autohunt" in cmd_text: 
-                    cmd = "captcha"
+                elif "autohunt" in cmd_text or cmd_text == "hb": 
+                    cmd = "other"
+                    st['other_count'] = st.get('other_count', 0) + 1
+                    st['session_other_count'] = st.get('session_other_count', 0) + 1
                 else:
                     st['other_count'] = st.get('other_count', 0) + 1
+                    st['session_other_count'] = st.get('session_other_count', 0) + 1
                 
                 st['total_cmd_count'] = st.get('total_cmd_count', 0) + 1
    

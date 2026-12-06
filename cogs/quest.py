@@ -62,15 +62,19 @@ class Quest(commands.Cog):
 
     @commands.Cog.listener()
     async def on_socket_raw_receive(self, msg):
-        if not self.active:
+        if not self.active or not isinstance(msg, str):
             return
 
-        if isinstance(msg, bytes):
+        if '"MESSAGE_CREATE"' not in msg and '"MESSAGE_UPDATE"' not in msg:
+            return
+
+        # Partial MESSAGE_UPDATE frames may omit author until merged with _tracking_messages
+        if '"MESSAGE_CREATE"' in msg and str(self.bot.owo_bot_id) not in msg:
             return
 
         try:
             raw_data = json.loads(msg)
-        except:
+        except Exception:
             return
 
         if raw_data.get("t") not in ["MESSAGE_CREATE", "MESSAGE_UPDATE"]:

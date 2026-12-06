@@ -19,6 +19,7 @@ YuleeSelf-UwU - https://github.com/itsyulee/yulee-self
 import asyncio
 import random
 import time
+import discord
 
 SPEED_PRESETS = {
     "fast": {
@@ -55,7 +56,8 @@ def normalize_time(val):
         return 0.1
     if val < 0:
         val = 0
-    return val / 1000.0 if val >= 2 else val
+    # Only convert values >= 50 as milliseconds (e.g. 250 -> 0.25s) so 2s-10s on Dashboard stays in seconds
+    return val / 1000.0 if val >= 50 else val
 
 def normalize_mistake(val):
     if not isinstance(val, (int, float)):
@@ -167,14 +169,20 @@ class YuleeHuman:
                 chars = list(str(content))
                 i = 0
                 typing_start = time.time()
+                # Cap total simulated typing duration to 8s so long level_quotes do not starve command_lock
+                max_typing_budget = 8.0
+                scale = 1.0
+                avg_key = (key_delay_min + key_delay_max) * 0.5
+                if len(chars) * avg_key > max_typing_budget and len(chars) > 0:
+                    scale = max_typing_budget / (len(chars) * avg_key)
 
                 while i < len(chars):
                     if bot.paused or getattr(bot, 'throttle_until', 0) == float('inf'):
                         return False
                     char = chars[i]
-                    delay = random.uniform(key_delay_min, key_delay_max)
+                    delay = random.uniform(key_delay_min, key_delay_max) * scale
                     if char in ".,!?;":
-                        delay += random.uniform(0.1, 0.2)
+                        delay += random.uniform(0.05, 0.15) * scale
 
                     await asyncio.sleep(delay)
                     i += 1
@@ -191,12 +199,33 @@ class YuleeHuman:
                 await channel.send(content)
                 return True
 
+        except (discord.Forbidden, discord.NotFound):
+            # Re-raise permission/missing channel errors so _send_safe can rotate channels or pause safely
+            raise
+        except discord.HTTPException as http_err:
+            if http_err.status == 403 or getattr(http_err, "code", None) in (50001, 50013, 200000):
+                raise
+            if bot.paused or getattr(bot, 'throttle_until', 0) == float('inf'):
+                return False
+            try:
+                await channel.send(content)
+                return True
+            except Exception as final_e:
+                bot.log("ERROR", f"Critical send failure: {final_e}")
+                return False
         except Exception:
             if bot.paused or getattr(bot, 'throttle_until', 0) == float('inf'):
                 return False
             try:
                 await channel.send(content)
                 return True
+            except (discord.Forbidden, discord.NotFound):
+                raise
+            except discord.HTTPException as http_err:
+                if http_err.status == 403 or getattr(http_err, "code", None) in (50001, 50013, 200000):
+                    raise
+                bot.log("ERROR", f"Critical send failure: {http_err}")
+                return False
             except Exception as final_e:
                 bot.log("ERROR", f"Critical send failure: {final_e}")
                 return False

@@ -77,13 +77,11 @@ class ReactionBot(commands.Cog):
         elif "**pray/curse**" in content and pray_curse:
             pray_cfg = self.bot.config.get("commands", {}).get("pray", {})
             curse_cfg = self.bot.config.get("commands", {}).get("curse", {})
-            
-            cmds = []
-            if pray_cfg.get("enabled", False): cmds.append("pray")
-            if curse_cfg.get("enabled", False): cmds.append("curse")
-            
-            if cmds:
-                self.bot.loop.call_later(trigger_delay, force_run, random.choice(cmds))
+            if pray_cfg.get("enabled", False) or curse_cfg.get("enabled", False):
+                cp_cog = self.bot.get_cog("YuleeCursePray")
+                if cp_cog and hasattr(cp_cog, "trigger_action"):
+                    cp_cog.trigger_action()
+                self.bot.loop.call_later(trigger_delay, force_run, "cursepray")
 
 async def setup(bot):
     await bot.add_cog(ReactionBot(bot))

@@ -215,7 +215,27 @@ def stats():
         'weekly_checklist_data': st.get('weekly_checklist_data', []),
         'weekly_checklist_timer': st.get('weekly_checklist_timer', None),
         'next_quest_timer': st.get('next_quest_timer'),
-        'cmd_states': {k: {**v, 'content': '[Dynamic function]' if callable(v.get('content')) else v.get('content')} for k, v in bot.cmd_states.items()} if bot else {},
+        'cmd_states': (lambda b: (
+            {
+                **{k: {**v, 'content': '[Dynamic function]' if callable(v.get('content')) else v.get('content')} for k, v in b.cmd_states.items()},
+                **(
+                    {
+                        'boss': {
+                            'is_boss': True,
+                            'priority': 1,
+                            'delay': 1,
+                            'last_ran': 0,
+                            'in_queue': False,
+                            'tickets': getattr(b.get_cog('Boss'), 'tickets', 3),
+                            'max_tickets': getattr(b.get_cog('Boss'), 'MAX_TICKETS', 3),
+                            'channels': list(getattr(b.get_cog('Boss'), 'target_channels', [])),
+                        }
+                    }
+                    if b.get_cog('Boss') and getattr(b.get_cog('Boss'), 'enabled', False)
+                    else {}
+                )
+            } if b else {}
+        ))(bot),
         'gambling_stats': st.get('gambling_stats', {})
     }
     
@@ -232,6 +252,7 @@ def debug():
     })
 
 @app.route('/api/debug_status')
+@login_required
 def debug_status():
     res = []
     for bot in state.bot_instances:
@@ -340,13 +361,18 @@ def settings():
             if os.path.exists(config_path):
                 with open(config_path, 'r') as f:
                     data = json.load(f)
+                    if isinstance(data.get('boss'), dict):
+                        data['boss'].setdefault('channels', [])
                     return jsonify(protect_large_ints(data))
 
             elif account_id:
                 global_path = os.path.join(state.CONFIG_DIR, 'settings.json')
                 if os.path.exists(global_path):
                     with open(global_path, 'r') as f:
-                        return jsonify(protect_large_ints(json.load(f)))
+                        data = json.load(f)
+                        if isinstance(data.get('boss'), dict):
+                            data['boss'].setdefault('channels', [])
+                        return jsonify(protect_large_ints(data))
             return jsonify({})
         except:
             return jsonify({})
@@ -496,6 +522,9 @@ def control():
     elif action in ('start', 'resume'):
         bot.paused = False
         bot.throttle_until = 0
+        bot._consecutive_perm_errors = 0
+        if hasattr(bot, '_bad_channels'):
+            bot._bad_channels.clear()
         bot.log("SYS", "Bot RESUMED via Dashboard")
             
     elif action in ('cash', 'checkcash'):

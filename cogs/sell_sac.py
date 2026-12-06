@@ -36,8 +36,14 @@ class SellSac(commands.Cog):
             self.task.cancel()
 
     async def main_loop(self):
-        while True:
+        await self.bot.wait_until_ready()
+        await asyncio.sleep(10)
+        while getattr(self.bot, "active", True):
             try:
+                if getattr(self.bot, "paused", False):
+                    await asyncio.sleep(10)
+                    continue
+
                 cfg = self.bot.config.get('commands', {}).get('sell_sac', {})
                 sell_cfg = cfg.get('sell', {})
                 sac_cfg = cfg.get('sacrifice', {})
@@ -53,7 +59,10 @@ class SellSac(commands.Cog):
                 
                 if autosell_enabled:
                     sell_interval = sell_cfg.get('interval_min', 20) * 60
-                    if now - self.last_sell_time > sell_interval:
+                    min_cash = sell_cfg.get('min_cash_trigger', 0)
+                    curr_cash = self.bot.stats.get('current_cash') if isinstance(self.bot.stats, dict) else None
+                    cash_allows = True if (not min_cash or curr_cash is None) else (curr_cash <= min_cash)
+                    if cash_allows and now - self.last_sell_time > sell_interval:
                         await self.bot.yulee_enqueue(f"sell {sell_cfg.get('type', 'all')}", priority=4)
                         self.last_sell_time = now
                         self.bot.log("SYS", "Periodic AutoSell triggered.")
@@ -75,7 +84,8 @@ class SellSac(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self, message):
-        if message.author.id != 408785106942164992 or not self.bot.is_message_for_me(message):
+        monitor_id = str(self.bot.config.get('core', {}).get('monitor_bot_id', '408785106942164992'))
+        if str(message.author.id) != monitor_id or not self.bot.is_message_for_me(message):
             return
         
         if str(message.channel.id) not in [str(c) for c in self.bot.channels]:

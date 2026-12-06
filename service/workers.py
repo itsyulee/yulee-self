@@ -121,16 +121,20 @@ class WorkerManager:
         with self.user_lock(uid):
             worker = self.ensure(uid)
             worker['last_request'] = time.monotonic()
-            # URL and headers are constructed here, never supplied by the browser.
-            url = f"http://127.0.0.1:{worker['port']}/{path}"
-            client = requests.Session()
-            client.trust_env = False
-            try:
-                return client.request(method, url, params=query, json=payload,
-                                      headers={'X-Yulee-Worker': worker['secret']},
-                                      timeout=(3, 120), allow_redirects=False)
-            finally:
-                client.close()
+            port = worker['port']
+            secret = worker['secret']
+        # URL and headers are constructed here, never supplied by the browser.
+        # Release user_lock during loopback HTTP I/O so slow endpoints (e.g. proxy tests)
+        # do not block concurrent dashboard stats polling.
+        url = f"http://127.0.0.1:{port}/{path}"
+        client = requests.Session()
+        client.trust_env = False
+        try:
+            return client.request(method, url, params=query, json=payload,
+                                  headers={'X-Yulee-Worker': secret},
+                                  timeout=(3, 120), allow_redirects=False)
+        finally:
+            client.close()
 
     def stop(self, uid):
         with self.user_lock(uid):

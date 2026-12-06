@@ -79,7 +79,7 @@ def main():
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    server = make_server('127.0.0.1', 0, app, threaded=False)
+    server = make_server('127.0.0.1', 0, app, threaded=True)
     stopped = threading.Event()
 
     def stop():

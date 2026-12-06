@@ -34,6 +34,7 @@ from modules.identity import IdentityManager
 from component_v2_yulee import setup_interactions
 from modules.captcha_solver import setup_solver
 from modules.web_solver import setup_web_solver
+from core.storage import write_json
 import core.state as state
 import aiohttp
 import unicodedata
@@ -55,7 +56,6 @@ class YuleeBot(commands.Bot):
         self.config = {}
         self.accounts = []
         self.token = token
-        self.channels = channels or []
         self.channels = channels or []
         self.proxy_url = proxy_url
         self.proxy_auth = proxy_auth
@@ -109,6 +109,8 @@ class YuleeBot(commands.Bot):
         self.last_break_check = 0.0
         self.is_on_break = False
         self.break_lock = asyncio.Lock()
+        self._bad_channels = {}
+        self._consecutive_perm_errors = 0
 
         
         self.is_mobile = "TERMUX_VERSION" in os.environ or "com.termux" in os.environ.get("PREFIX", "")
@@ -297,6 +299,12 @@ class YuleeBot(commands.Bot):
             if not channel:
                 try:
                     channel = await self.fetch_channel(c_id)
+                except discord.Forbidden as e:
+                    self._handle_channel_perm_failure(c_id, f"Failed to fetch channel {c_id}: {e}")
+                    return False
+                except discord.NotFound as e:
+                    self._handle_channel_perm_failure(c_id, f"Channel {c_id} not found: {e}")
+                    return False
                 except Exception as e:
                     self.log("ERROR", f"Failed to fetch channel {c_id}: {e}")
                     return False
@@ -312,6 +320,8 @@ class YuleeBot(commands.Bot):
                 else:
                     await channel.send(content)
                     
+                self._consecutive_perm_errors = 0
+                self._bad_channels.pop(int(c_id), None)
                 self.last_sent_time = time.time()
                 short_cmd = content[:30] + "..." if len(content) > 30 else content
                 typing_str = ""
@@ -320,9 +330,56 @@ class YuleeBot(commands.Bot):
                     self.last_typing_time = None
                 self.log("CMD", f"Sent: {short_cmd}{typing_str}")
                 return True
+            except discord.Forbidden as e:
+                self._handle_channel_perm_failure(c_id, f"Send forbidden in {c_id}: {e}")
+                return False
+            except discord.HTTPException as e:
+                if e.status == 403 or getattr(e, "code", None) in (50001, 50013, 200000):
+                    self._handle_channel_perm_failure(c_id, f"Channel blocked ({e.status}/{getattr(e, 'code', '')}): {e}")
+                else:
+                    self.log("ERROR", f"Send failed: {str(e)}")
+                return False
             except Exception as e:
                 self.log("ERROR", f"Send failed: {str(e)}")
                 return False
+
+    def _handle_channel_perm_failure(self, failed_channel_id, reason):
+        """Rotate away from forbidden/AutoMod-blocked channels or pause safely instead of spamming 403/400."""
+        now = time.time()
+        try:
+            failed_int = int(failed_channel_id)
+        except (ValueError, TypeError):
+            failed_int = failed_channel_id
+
+        self._bad_channels[failed_int] = now
+        self._consecutive_perm_errors += 1
+        self.log("ERROR", reason)
+
+        # Clean expired bad channel entries older than 15 minutes
+        self._bad_channels = {cid: ts for cid, ts in self._bad_channels.items() if now - ts < 900}
+
+        candidates = []
+        for ch in getattr(self, "channels", []):
+            try:
+                cid = int(ch)
+                if cid != failed_int and cid not in self._bad_channels:
+                    candidates.append(cid)
+            except (ValueError, TypeError):
+                continue
+
+        if candidates and failed_int == self.channel_id:
+            next_cid = candidates[0]
+            self.channel_id = next_cid
+            self.log("WARN", f"Channel {failed_int} inaccessible. Automatically rotated to {next_cid}.")
+            return
+
+        if self._consecutive_perm_errors >= 3 and not candidates:
+            self.paused = True
+            self.log(
+                "ALARM",
+                "Safety Pause: All configured grinding channels returned 403/AutoMod block. "
+                "Update Channel IDs or permissions, then press Resume.",
+            )
     
     def _fix_command(self, command):
         cmd = command.strip()
@@ -561,8 +618,7 @@ class YuleeBot(commands.Bot):
                         self.log("ERROR", f"Failed to load user settings_{uid}.json: {e}")
                 else:
                     try:
-                        with open(user_config_file, 'w') as f:
-                            json.dump(self.config, f, indent=4)
+                        write_json(user_config_file, self.config)
                         self.log("SYS", f"Created personal settings file: settings_{uid}.json")
                     except Exception as e:
                         self.log("ERROR", f"Failed to create settings_{uid}.json: {e}")
@@ -730,7 +786,25 @@ class YuleeBot(commands.Bot):
                     "\n".join([f"{f.name}: {f.value}" for f in em.fields])
                 ]
                 embed_texts.append("\n".join([p for p in parts if p]))
-        return (content + "\n" + "\n".join(embed_texts)).lower()
+
+        comp_texts = []
+        if getattr(message, "components", None):
+            def _walk_comp_text(comp):
+                txt = getattr(comp, "content", None)
+                if isinstance(txt, str) and txt:
+                    comp_texts.append(txt)
+                for attr in ("children", "components"):
+                    sub = getattr(comp, attr, None)
+                    if sub:
+                        for item in sub:
+                            _walk_comp_text(item)
+                acc = getattr(comp, "accessory", None)
+                if acc:
+                    _walk_comp_text(acc)
+            for root_comp in message.components:
+                _walk_comp_text(root_comp)
+
+        return "\n".join(p for p in [content] + embed_texts + comp_texts if p).lower()
 
 
     def is_message_for_me(self, message, role="any", keyword=None):

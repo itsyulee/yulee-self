@@ -88,10 +88,18 @@ def parse_v2_message(msg_data):
     
     return walker(msg_data["components"])
 
-def get_boss_battle_id(components):
-    for comp in components:
-        if comp.name == "media_gallery" and comp.media:
-            placeholder = comp.media[0].get("placeholder")
-            if placeholder and "reward" in (comp.media[0].get("url") or ""):
-                return placeholder
+def get_boss_battle_id(components, message_id=None):
+    """Return a unique identifier for a Guild Boss battle.
+
+    Never use `media_gallery.placeholder` because Discord stores a static image
+    ThumbHash there (identical across different bosses that share the same
+    reward icon). Prefer a parameterized button `custom_id` if OwO includes one,
+    falling back to the Discord message snowflake `message_id`.
+    """
+    for comp in components or []:
+        cid = getattr(comp, "custom_id", None) or ""
+        if cid.startswith("guildboss_fight") and len(cid) > len("guildboss_fight"):
+            return cid
+    if message_id is not None and str(message_id).strip():
+        return f"msg_{str(message_id).strip()}"
     return None

@@ -351,12 +351,14 @@ function renderListInput(path, v, parentEnabled = true) {
 
 window.addListItem = function (path, inputEl, ev) {
     if (ev) ev.preventDefault();
-    const val = (inputEl.value || '').trim();
-    if (!val) return;
+    const raw = (inputEl.value || '').trim();
+    if (!raw) return;
     const keyPath = path.split('.');
     let list = getDeep(currentConfig, keyPath);
     if (!Array.isArray(list)) list = list ? String(list).split(',').map(s => s.trim()).filter(Boolean) : [];
-    if (!list.includes(val)) list.push(val);
+    raw.split(/[\s,]+/).map(s => s.trim()).filter(Boolean).forEach(val => {
+        if (!list.includes(val)) list.push(val);
+    });
     setDeep(currentConfig, keyPath, list);
     inputEl.value = '';
     renderSettings(currentConfig);
@@ -603,7 +605,33 @@ function updateArrVal(p, i, v) {
     }
 }
 
+function flushPendingListInputs() {
+    let mutated = false;
+    document.querySelectorAll('input[data-list-input]').forEach(inputEl => {
+        const raw = (inputEl.value || '').trim();
+        const path = inputEl.dataset.listInput;
+        if (!raw || !path) return;
+        const keyPath = path.split('.');
+        let list = getDeep(currentConfig, keyPath);
+        if (!Array.isArray(list)) {
+            list = list ? String(list).split(',').map(s => s.trim()).filter(Boolean) : [];
+        }
+        raw.split(/[\s,]+/).map(s => s.trim()).filter(Boolean).forEach(val => {
+            if (!list.includes(val)) {
+                list.push(val);
+                mutated = true;
+            }
+        });
+        setDeep(currentConfig, keyPath, list);
+        inputEl.value = '';
+    });
+    if (mutated) {
+        renderSettings(currentConfig);
+    }
+}
+
 function saveAllConfigs() {
+    flushPendingListInputs();
     const q = currentAccountId ? `?id=${currentAccountId}` : '';
     fetch(`/api/settings${q}`, {
         method: 'POST',
@@ -618,6 +646,7 @@ function saveAllConfigs() {
 }
 
 function saveToAllConfigs() {
+    flushPendingListInputs();
     const q = currentAccountId ? `?id=${currentAccountId}&all=true` : '?all=true';
     fetch(`/api/settings${q}`, {
         method: 'POST',

@@ -59,9 +59,12 @@ class AutoOpen(commands.Cog):
         if not cfg.get('enabled', True):
             return
 
+        if not self.bot.is_message_for_me(message):
+            return
+
         use_crate = cfg.get('crate', {}).get('enabled', False)
         use_lootbox = cfg.get('lootbox', {}).get('enabled', False)
-        lower = message.content.lower()
+        lower = self.bot.get_full_content(message).lower()
 
         if ("received a" in lower or "found a" in lower) and "weapon crate" in lower:
             if use_crate and time.time() >= self.cooldowns['crate']:

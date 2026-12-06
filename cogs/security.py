@@ -22,6 +22,7 @@ import asyncio
 import time
 import re
 import os
+import subprocess
 import threading
 import unicodedata
 import requests
@@ -57,9 +58,7 @@ class Security(commands.Cog):
             "pleasedmmewithonly",
             "ifyouhavetroublesolvingthecaptcha",
             "pleasecomplete",
-            "tocheckthatyouareahuman",
-            "tocheck",
-            "human"
+            "tocheckthatyouareahuman"
         ]
         self.warning_pattern = re.compile(r'\(\s*(\d+)\s*/\s*(\d+)\s*\)')
         self.captcha_url_pattern = re.compile(r'https?://owobot\.com/captcha(?:/\S*)?', re.I)
@@ -96,21 +95,21 @@ class Security(commands.Cog):
             mobile = notif_cfg.get('mobile', {})
             if mobile.get('enabled', True):
                 try:
-                    os.system(f'termux-notification --title "{self.notification_title}" --content "{message}"')
+                    subprocess.run(["termux-notification", "--title", str(self.notification_title), "--content", str(message)], check=False)
                     vib = mobile.get('vibrate', {})
                     if vib.get('enabled', True):
-                        duration = int(vib.get('time', 0.5) * 1000)
-                        os.system(f'termux-vibrate -d {duration}')
+                        duration = str(int(vib.get('time', 0.5) * 1000))
+                        subprocess.run(["termux-vibrate", "-d", duration], check=False)
                     toast = mobile.get('toast', {})
                     if toast.get('enabled', True):
-                        bg = toast.get('bg_color', 'black')
-                        fg = toast.get('text_color', 'white')
-                        pos = toast.get('position', 'middle')
-                        os.system(f'termux-toast -b {bg} -c {fg} -g {pos} "{message}"')
+                        bg = str(toast.get('bg_color', 'black'))
+                        fg = str(toast.get('text_color', 'white'))
+                        pos = str(toast.get('position', 'middle'))
+                        subprocess.run(["termux-toast", "-b", bg, "-c", fg, "-g", pos, str(message)], check=False)
                     tts = mobile.get('tts', {})
                     if tts.get('enabled', False):
-                        os.system(f'termux-tts-speak "{message}"')
-                except:
+                        subprocess.run(["termux-tts-speak", str(message)], check=False)
+                except Exception:
                     pass
             return
         desktop = notif_cfg.get('desktop', {})
@@ -151,8 +150,8 @@ class Security(commands.Cog):
                 return
             if self.bot.is_mobile:
                 try:
-                    os.system(f'termux-media-player play "{self.beep_file}"')
-                except:
+                    subprocess.run(["termux-media-player", "play", str(self.beep_file)], check=False)
+                except Exception:
                     pass
                 return
             try:
@@ -252,7 +251,6 @@ class Security(commands.Cog):
             grinding_cog.cooldowns['hunt'] = 0
             grinding_cog.cooldowns['battle'] = 0
             grinding_cog.cooldowns['owo'] = 0
-        self.bot.stats['captchas_solved'] = self.bot.stats.get('captchas_solved', 0) + 1
         self.bot.log("SUCCESS", f"{reason}. Captcha solved successfully. Resuming...")
 
     async def _run_web_captcha_solver(self, captcha_url, alert_title="CAPTCHA DETECTED", context_label="Channel"):

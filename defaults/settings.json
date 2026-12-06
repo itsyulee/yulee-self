@@ -165,12 +165,12 @@
     "typing_enabled": true,
     "speed_preset": "medium",
     "speed_custom": {
-      "enabled": true,
-      "reaction_min": 0.5,
-      "reaction_max": 1,
-      "key_delay_min": 0.3,
-      "key_delay_max": 0.9,
-      "mistake_rate": 100,
+      "enabled": false,
+      "reaction_min": 0.4,
+      "reaction_max": 1.0,
+      "key_delay_min": 0.03,
+      "key_delay_max": 0.08,
+      "mistake_rate": 2,
       "enter_delay_min": 0.1,
       "enter_delay_max": 0.4
     },

@@ -33,6 +33,7 @@ class Gambling(commands.Cog):
         self.martingale_states = {}
         self.last_outcomes = {}
         self.gambling_stats = {}
+        self._processed_messages = []
 
     def _get_gambling_cfg(self):
         return self.bot.config.get('gambling', {})
@@ -206,32 +207,46 @@ class Gambling(commands.Cog):
         if not is_for_me:
             return
         content_lower = full_content.lower()
+        if message.id in self._processed_messages:
+            return
+
+        def _mark_processed():
+            self._processed_messages.append(message.id)
+            if len(self._processed_messages) > 200:
+                self._processed_messages = self._processed_messages[-200:]
 
         if "chose heads" in content_lower or "chose tails" in content_lower:
-            won = "won" in content_lower or "win" in content_lower
+            # Ignore initial spin message until final win/loss edit arrives
+            if "and you won" not in content_lower and "and you lost" not in content_lower and "won" not in content_lower and "lost" not in content_lower:
+                return
+            _mark_processed()
+            won = "won" in content_lower and "lost" not in content_lower
             self._handle_gamble_outcome('coinflip', won, content_lower)
-        elif "___slots___" in content_lower or "slot" in content_lower:
-            won = "won" in content_lower or "win" in content_lower
+        elif "___slots___" in content_lower:
+            if "won" not in content_lower and "nothing" not in content_lower and "lost" not in content_lower:
+                return
+            _mark_processed()
+            won = "won" in content_lower and "nothing" not in content_lower
             self._handle_gamble_outcome('slots', won, content_lower)
-        elif "blackjack" in content_lower or "bj" in content_lower:
+        elif "blackjack" in content_lower or (message.embeds and any("dealer" in (f.name or "").lower() for f in message.embeds[0].fields)):
             outcome = None
             if message.embeds:
                 outcome = self._parse_blackjack_outcome(message.embeds[0])
             if outcome == "win":
+                _mark_processed()
                 self._handle_gamble_outcome('blackjack', True, content_lower)
             elif outcome == "loss":
+                _mark_processed()
                 self._handle_gamble_outcome('blackjack', False, content_lower)
             elif outcome == "tie":
+                _mark_processed()
                 self._sync_cash_from_response(content_lower)
                 self.bot.log("GAMBLING", "Blackjack: Tie/Bust - no win/loss recorded.")
-            else:
-                won = "won" in content_lower and "lost" not in content_lower
-                if "won" in content_lower or "lost" in content_lower:
-                    self._handle_gamble_outcome('blackjack', won, content_lower)
-        elif any(phrase in content_lower for phrase in ["you won", "you lost", "bet"]):
+        elif any(phrase in content_lower for phrase in ["you won", "you lost"]):
             won = "won" in content_lower and "lost" not in content_lower
             for game_cmd in ['coinflip', 'slots', 'blackjack']:
                 if self._is_recent_gamble(game_cmd):
+                    _mark_processed()
                     self._handle_gamble_outcome(game_cmd, won, content_lower)
                     break
 
@@ -250,13 +265,16 @@ class Gambling(commands.Cog):
 
         self._record_outcome(cmd, won, bet_amount)
 
-        if cmd == 'coinflip':
+        if cmd == 'coinflip' and 'coinflip' in self.bot.cmd_states:
             side = cmd_cfg.get('side', 'h')
             next_bet = self._get_current_bet_for_cmd('coinflip')
             self.bot.cmd_states['coinflip']['content'] = f"cf {side} {next_bet}"
-        elif cmd == 'slots':
+        elif cmd == 'slots' and 'slots' in self.bot.cmd_states:
             next_bet = self._get_current_bet_for_cmd('slots')
             self.bot.cmd_states['slots']['content'] = f"slots {next_bet}"
+        elif cmd == 'blackjack' and 'blackjack' in self.bot.cmd_states:
+            next_bet = self._get_current_bet_for_cmd('blackjack')
+            self.bot.cmd_states['blackjack']['content'] = f"bj {next_bet}"
 
         self._sync_cash_from_response(content)
         outcome_str = "WON" if won else "LOST"
@@ -266,8 +284,6 @@ class Gambling(commands.Cog):
 
     def _sync_cash_from_response(self, content):
         cash_match = re.search(r'(?:now have|balance[^\d]*)([,\d]+)', content, re.IGNORECASE)
-        if not cash_match:
-            cash_match = re.search(r'(?:won|lost)\s+([,\d]+)\s+cowoncy', content, re.IGNORECASE)
         if cash_match:
             try:
                 cash_str = cash_match.group(1).replace(',', '')
