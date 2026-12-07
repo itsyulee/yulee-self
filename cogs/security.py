@@ -70,6 +70,9 @@ class Security(commands.Cog):
             "solvingthecaptcha",
             "letterword"
         ]
+        self._alert_lock = asyncio.Lock()
+        self._seen_alert_msg_ids = set()
+        self._last_verified_at = 0.0
 
     async def register_actions(self):
         cfg = self.bot.config.get('security', {})
@@ -300,7 +303,32 @@ class Security(commands.Cog):
             # Always release _solving_captcha lock so subsequent retries/warnings are not blocked.
             self.bot._solving_captcha = False
 
+    def _is_duplicate_or_stale_alert(self, message):
+        """Deduplicate identical or stale pre-verification Discord alert events."""
+        msg_id = getattr(message, "id", None)
+        if msg_id is not None:
+            if msg_id in self._seen_alert_msg_ids:
+                return True
+            if len(self._seen_alert_msg_ids) >= 200:
+                self._seen_alert_msg_ids.clear()
+            self._seen_alert_msg_ids.add(msg_id)
+
+        # Ignore delayed Discord gateway events that were created before our latest verification completed
+        created_at = getattr(message, "created_at", None)
+        if created_at is not None and hasattr(created_at, "timestamp") and self._last_verified_at > 0:
+            try:
+                if created_at.timestamp() <= self._last_verified_at + 1.0:
+                    return True
+            except Exception:
+                pass
+
+        # If verification just succeeded moments ago, ignore trailing duplicate echo within 8s
+        if self._last_verified_at > 0 and (time.time() - self._last_verified_at) < 8.0:
+            return True
+        return False
+
     def _resume_after_verification(self, reason="Verified"):
+        self._last_verified_at = time.time()
         self.bot.web_solver.mark_verification_done(str(self.bot.user.id))
         self.bot._solving_captcha = False
         try:
@@ -310,8 +338,9 @@ class Security(commands.Cog):
             self.bot.log("ERROR", f"Failed to clear captcha challenge: {e}")
         self.bot.paused = False
         self.bot.throttle_until = 0.0
-        self.bot.last_sent_time = 0
-        self.bot.warmup_until = 0
+        self.bot.last_sent_time = time.time()
+        # Add a 4s safety warmup so queued commands do not fire before OwO's shard syncs verification
+        self.bot.warmup_until = time.time() + 4.0
         grinding_cog = self.bot.get_cog('Grinding')
         if grinding_cog:
             grinding_cog.cooldowns['hunt'] = 0
@@ -324,60 +353,70 @@ class Security(commands.Cog):
         sec_cfg = self.bot.config.get("security", {})
         sol_cfg = sec_cfg.get("captcha_solver", {})
 
-        try:
-            from dashboard.app import register_captcha_challenge
-            register_captcha_challenge(
-                str(self.bot.user.id),
-                {
-                    "account_name": self.bot.username,
-                    "captcha_url": solve_link
-                }
-            )
-            self.bot.log("SYS", f"Captcha registered for dashboard display (account_id={self.bot.user.id})")
-        except Exception as e:
-            self.bot.log("ERROR", f"Failed to register captcha for dashboard: {e}")
-
-        if getattr(self.bot, '_solving_captcha', False):
-            self.bot.log("SECURITY", f"[GUARD] Captcha already being solved – skipping duplicate {context_label} captcha task.")
+        if self._alert_lock.locked() or getattr(self.bot, '_solving_captcha', False):
+            self.bot.log("SECURITY", f"[GUARD] Alert already being handled – skipping duplicate {context_label} event.")
             return
 
-        self.bot._solving_captcha = True
-        autosolved = False
-        try:
-            has_key = bool(
-                sol_cfg.get("yescaptcha_api_key") or
-                sol_cfg.get("nopecha_api_key") or
-                sol_cfg.get("anticaptcha_api_key") or
-                sol_cfg.get("captchaly_api_key") or
-                sol_cfg.get("api_key")
-            )
-            if sol_cfg.get("enabled", True) and has_key:
-                service_name = self.bot.web_solver.active_service_name.capitalize()
-                self.bot.log("SYS", f"Attempting {service_name} auto-solve ({context_label})...")
-                autosolved = await self.bot.web_solver.auto_verify()
-                if autosolved:
-                    self.bot.log("SUCCESS", f"{service_name} solved successfully ({context_label})!")
-                    self._show_desktop_notification(f"{service_name} solved successfully!")
-                    # Wait briefly for OwO DM confirmation; if DM did not already unpause, resume safely.
-                    await asyncio.sleep(2.0)
-                    if self.bot.paused:
-                        self._resume_after_verification(f"{service_name} web verification completed")
-                else:
-                    self.bot.log("ERROR", f"{service_name} auto-solve failed ({context_label})!")
-                    self._show_desktop_notification(f"{service_name} failed! Solve manually.")
-        finally:
-            self.bot._solving_captcha = False
+        async with self._alert_lock:
+            if getattr(self.bot, '_solving_captcha', False) or (
+                self._last_verified_at > 0 and (time.time() - self._last_verified_at) < 8.0
+            ):
+                self.bot.log("SECURITY", f"[GUARD] Duplicate {context_label} alert suppressed.")
+                return
 
-        if not autosolved:
-            self._send_webhook(alert_title, f"Solve: {solve_link}")
-            if not getattr(self.bot, 'is_mobile', False):
-                auto_open = sec_cfg.get("open_captcha_url_on_pc", False)
-            else:
-                auto_open = sec_cfg.get("open_captcha_url_on_mobile", False)
-            if auto_open:
-                self.bot.log("SYS", f"Queuing manual solve for {context_label} captcha...")
-                self.bot.web_solver.enqueue_manual_solve(str(self.bot.user.id), solve_link)
-                self._show_desktop_notification(f"Manual solve queued for {self.bot.username}")
+            self.bot._solving_captcha = True
+            try:
+                from dashboard.app import register_captcha_challenge
+                register_captcha_challenge(
+                    str(self.bot.user.id),
+                    {
+                        "account_name": self.bot.username,
+                        "captcha_url": solve_link
+                    }
+                )
+                self.bot.log("SYS", f"Captcha registered for dashboard display (account_id={self.bot.user.id})")
+            except Exception as e:
+                self.bot.log("ERROR", f"Failed to register captcha for dashboard: {e}")
+
+            autosolved = False
+            try:
+                has_key = bool(
+                    sol_cfg.get("yescaptcha_api_key") or
+                    sol_cfg.get("nopecha_api_key") or
+                    sol_cfg.get("anticaptcha_api_key") or
+                    sol_cfg.get("captchaly_api_key") or
+                    sol_cfg.get("api_key")
+                )
+                if sol_cfg.get("enabled", True) and has_key:
+                    service_name = self.bot.web_solver.active_service_name.capitalize()
+                    self.bot.log("SYS", f"Attempting {service_name} auto-solve ({context_label})...")
+                    autosolved = await self.bot.web_solver.auto_verify()
+                    if autosolved:
+                        self.bot.log("SUCCESS", f"{service_name} solved successfully ({context_label})!")
+                        self._show_desktop_notification(f"{service_name} solved successfully!")
+                        # Wait up to 10s for OwO's DM confirmation before falling back to auto-resume
+                        for _ in range(20):
+                            if not self.bot.paused:
+                                break
+                            await asyncio.sleep(0.5)
+                        if self.bot.paused:
+                            self._resume_after_verification(f"{service_name} web verification completed")
+                    else:
+                        self.bot.log("ERROR", f"{service_name} auto-solve failed ({context_label})!")
+                        self._show_desktop_notification(f"{service_name} failed! Solve manually.")
+            finally:
+                self.bot._solving_captcha = False
+
+            if not autosolved:
+                self._send_webhook(alert_title, f"Solve: {solve_link}")
+                if not getattr(self.bot, 'is_mobile', False):
+                    auto_open = sec_cfg.get("open_captcha_url_on_pc", False)
+                else:
+                    auto_open = sec_cfg.get("open_captcha_url_on_mobile", False)
+                if auto_open:
+                    self.bot.log("SYS", f"Queuing manual solve for {context_label} captcha...")
+                    self.bot.web_solver.enqueue_manual_solve(str(self.bot.user.id), solve_link)
+                    self._show_desktop_notification(f"Manual solve queued for {self.bot.username}")
 
     @commands.Cog.listener()
     async def on_message(self, message):
@@ -401,8 +440,11 @@ class Security(commands.Cog):
             if captcha_url or self._contains_keyword(message.content or "", self.captcha_keywords):
                 self.bot.paused = True
                 self.bot.throttle_until = float('inf')
+                if self._is_duplicate_or_stale_alert(message) or self._alert_lock.locked() or getattr(self.bot, '_solving_captcha', False):
+                    self.bot.log("SECURITY", "[GUARD] Duplicate/concurrent DM alert suppressed.")
+                    return
                 self.bot.log("ALARM", "LINK CAPTCHA DETECTED IN DM!")
-                await self.play_beep()
+                asyncio.create_task(self.play_beep())
                 self._show_desktop_notification("DM Captcha detected!")
                 await self._run_web_captcha_solver(captcha_url, alert_title="DM CAPTCHA", context_label="DM")
                 return
@@ -465,10 +507,13 @@ class Security(commands.Cog):
             if captcha_url or any(kw in normalized for kw in ["pleasecomplete", "captcha", "verify", "human"]):
                 self.bot.paused = True
                 self.bot.throttle_until = float('inf')
+                if self._is_duplicate_or_stale_alert(message) or self._alert_lock.locked() or getattr(self.bot, '_solving_captcha', False):
+                    self.bot.log("SECURITY", f"[GUARD] Duplicate/concurrent warning ({current_warning}/{max_warnings}) suppressed.")
+                    return
                 self.bot.stats['last_captcha_msg'] = text_to_check[:200]
                 self.bot.stats['warnings_detected'] = self.bot.stats.get('warnings_detected', 0) + 1
                 self.bot.log("ALARM", f"CAPTCHA WARNING DETECTED ({current_warning}/{max_warnings})!")
-                await self.play_beep()
+                asyncio.create_task(self.play_beep())
                 self._show_desktop_notification(f"Captcha warning {current_warning}/{max_warnings} detected!")
                 self._send_webhook("CAPTCHA WARNING", f"Warning {current_warning}/{max_warnings}\nMessage:\n{content}")
 
@@ -490,9 +535,12 @@ class Security(commands.Cog):
         if captcha_url or captcha_keywords_hit:
             self.bot.paused = True
             self.bot.throttle_until = float('inf')
+            if self._is_duplicate_or_stale_alert(message) or self._alert_lock.locked() or getattr(self.bot, '_solving_captcha', False):
+                self.bot.log("SECURITY", "[GUARD] Duplicate/concurrent channel alert suppressed.")
+                return
             self.bot.stats['last_captcha_msg'] = text_to_check[:200]
             self.bot.log("ALARM", "CAPTCHA DETECTED!")
-            await self.play_beep()
+            asyncio.create_task(self.play_beep())
             self._show_desktop_notification("Captcha detected!")
             await self._run_web_captcha_solver(
                 captcha_url or "https://owobot.com/captcha",

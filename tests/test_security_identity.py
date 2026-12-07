@@ -41,6 +41,9 @@ class DummyBot:
     def log(self, level, msg):
         self.logs.append((level, msg))
 
+    def get_cog(self, name):
+        return None
+
     def is_message_for_me(self, message, role="any", keyword=None):
         return self.identity.is_message_for_me(message, role=role, keyword=keyword)
 
@@ -54,6 +57,8 @@ def _make_guild_msg(
     nick=None,
 ):
     msg = MagicMock()
+    msg.id = id(msg)
+    msg.created_at = None
     msg.content = content
     msg.embeds = []
     msg.attachments = []
@@ -194,6 +199,48 @@ class SecurityStrangerExclusionTests(unittest.IsolatedAsyncioTestCase):
             mention_everyone=True,
         )
         self.assertFalse(bot.is_message_for_me(everyone_msg))
+
+    async def test_deduplicates_concurrent_and_trailing_alerts(self):
+        import asyncio
+        my_id = 999000111222333444
+        bot = DummyBot(uid=my_id, username="yulsobad_", display_name="yul")
+        bot.web_solver = MagicMock()
+        solve_calls = 0
+
+        async def fake_auto_verify():
+            nonlocal solve_calls
+            solve_calls += 1
+            await asyncio.sleep(0.1)
+            bot.paused = False
+            return True
+
+        bot.web_solver.auto_verify = fake_auto_verify
+        bot.web_solver.active_service_name = "test"
+        bot.config["security"]["captcha_solver"] = {"enabled": True, "api_key": "dummy"}
+
+        sec = Security(bot)
+        sec.play_beep = AsyncMock()
+
+        msg_a = _make_guild_msg(
+            f"⚠️ | <@{my_id}>! Please complete your captcha to verify that you are human! (1/5)",
+            mentions=[my_id],
+        )
+        msg_b = _make_guild_msg(
+            f"⚠️ | <@{my_id}>! Please complete your captcha to verify that you are human! (2/5)",
+            mentions=[my_id],
+        )
+
+        await asyncio.gather(sec.on_message(msg_a), sec.on_message(msg_b))
+        self.assertEqual(solve_calls, 1)
+
+        # Immediate trailing echo after verification must also be suppressed
+        sec._resume_after_verification("DM confirmed")
+        msg_c = _make_guild_msg(
+            f"⚠️ | <@{my_id}>! Please complete your captcha to verify that you are human! (2/5)",
+            mentions=[my_id],
+        )
+        await sec.on_message(msg_c)
+        self.assertEqual(solve_calls, 1)
 
 
 if __name__ == "__main__":
