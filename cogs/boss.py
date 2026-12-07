@@ -272,19 +272,14 @@ class Boss(commands.Cog):
         if not raw_text:
             return False
         uid = self._current_uid()
-        low = raw_text.lower()
-        if uid and (f"<@{uid}>" in low or f"<@!{uid}>" in low):
+        mentioned = set(re.findall(r"<@!?(\d+)>", raw_text))
+        if uid and uid in mentioned:
             return True
+        if mentioned and (not uid or uid not in mentioned):
+            return False
         if hasattr(self.bot, "identity"):
-            raw_idents, clean_idents = self.bot.identity._collect_identifiers()
-            cleaned = self.bot.identity.clean_text(raw_text)
-            for r_id in raw_idents:
-                if r_id and re.search(rf"(?<!\w){re.escape(r_id)}(?:'s|’s)?(?!\w)", cleaned):
-                    return True
-            stripped = self.bot.identity._strip_punct(cleaned)
-            for c_id in clean_idents:
-                if c_id and re.search(rf"\b{re.escape(c_id)}(?:s)?\b", stripped):
-                    return True
+            raw_idents, clean_idents, strict_idents = self.bot.identity._collect_identifiers()
+            return self.bot.identity._matches_ident_in_text(raw_text, raw_idents, clean_idents, strict_idents)
         return False
 
     def _try_sync_boss_feedback(self, raw_text, flags=0):

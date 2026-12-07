@@ -165,6 +165,72 @@ class Security(commands.Cog):
         cleaned = self._normalize(text)
         return any(k in cleaned for k in keywords)
 
+    def _get_allowed_security_channels(self):
+        allowed = set()
+        for ch in getattr(self.bot, "channels", []) or []:
+            if str(ch).strip().isdigit():
+                allowed.add(int(str(ch).strip()))
+        if getattr(self.bot, "channel_id", None):
+            try:
+                allowed.add(int(self.bot.channel_id))
+            except (ValueError, TypeError):
+                pass
+        boss_channels = self.bot.config.get("boss", {}).get("channels", [])
+        if isinstance(boss_channels, str):
+            boss_channels = [c.strip() for c in re.split(r"[\s,]+", boss_channels) if c.strip()]
+        for ch in boss_channels or []:
+            if str(ch).strip().isdigit():
+                allowed.add(int(str(ch).strip()))
+        last_manual_ch = getattr(self.bot, "last_manual_channel_id", None)
+        last_manual_ts = getattr(self.bot, "last_manual_channel_time", 0.0)
+        if last_manual_ch and (time.time() - last_manual_ts) < 90.0:
+            allowed.add(int(last_manual_ch))
+        return allowed
+
+    def _is_guild_security_message_for_me(self, message, text_to_check):
+        """Strict recipient verification for guild-channel security/captcha/ban alerts.
+
+        1. If any <@user_id> mention is present: MUST contain our exact user.id.
+           Messages mentioning a stranger (e.g. <@1399196098324725821> / @toilatuan) are ALWAYS rejected.
+        2. If a reply reference author is resolved: MUST match our user.id.
+        3. If no <@user_id> mention exists at all (name-only header):
+           - MUST occur in one of this account's active/configured channels (never random public servers).
+           - MUST match our identity in the greeting header before the security prompt body.
+        """
+        if not getattr(self.bot, "user", None):
+            return False
+        my_uid = str(self.bot.user.id)
+
+        mentioned_ids = self.bot.identity.extract_mentioned_user_ids(message, extra_text=text_to_check)
+        if mentioned_ids:
+            return my_uid in mentioned_ids
+
+        ref = getattr(message, "reference", None)
+        resolved = getattr(ref, "resolved", None) or getattr(ref, "cached_message", None) if ref else None
+        ref_author = getattr(resolved, "author", None) if resolved else None
+        if ref_author and getattr(ref_author, "id", None):
+            return str(ref_author.id) == my_uid
+
+        # No explicit <@id> ping: restrict strictly to channels where this account operates
+        allowed_channels = self._get_allowed_security_channels()
+        if allowed_channels and message.channel.id not in allowed_channels:
+            return False
+
+        # Match only against the addressee prefix before the security warning text
+        header_cut = re.split(
+            r"(?:please\s+complete|are\s+you\s+a\s+real\s+human|verify\s+that\s+you|"
+            r"beep\s+boop|please\s+dm\s+me|please\s+use\s+the\s+link|you\s+have\s+been\s+banned|"
+            r"banned\s+for\s+botting|banned\s+for\s+macros)",
+            text_to_check,
+            maxsplit=1,
+            flags=re.IGNORECASE,
+        )[0]
+        if not header_cut.strip():
+            return False
+
+        raw_idents, clean_idents, strict_idents = self.bot.identity._collect_identifiers(message)
+        return self.bot.identity._matches_ident_in_text(header_cut, raw_idents, clean_idents, strict_idents)
+
     def _get_captcha_url(self, message):
         if not getattr(message, "components", None):
             return None
@@ -356,8 +422,6 @@ class Security(commands.Cog):
                 if e.footer and e.footer.text: parts.append(e.footer.text)
             embed_text = " ".join(parts)
         text_to_check = f"{content} {embed_text}"
-        is_for_me = self.bot.is_message_for_me(message)
-        if not is_for_me: return
 
         is_security_event = (
             self._contains_keyword(text_to_check, self.ban_keywords) or
@@ -367,13 +431,10 @@ class Security(commands.Cog):
             self._get_captcha_url(message) is not None or
             self.captcha_url_pattern.search(text_to_check) is not None
         )
+        if not is_security_event:
+            return
 
-        try:
-            allowed_channels = [int(ch) for ch in self.bot.channels]
-        except:
-            allowed_channels = [self.bot.channel_id]
-
-        if not is_security_event and message.channel.id not in allowed_channels:
+        if not self._is_guild_security_message_for_me(message, text_to_check):
             return
 
         if self._contains_keyword(text_to_check, self.ban_keywords):

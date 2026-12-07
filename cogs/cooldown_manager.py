@@ -62,6 +62,8 @@ class CooldownManager:
                 
                 self.last_manual_cmd = cmd_id
                 self.last_manual_time = time.time()
+                self.bot.last_manual_channel_id = message.channel.id
+                self.bot.last_manual_channel_time = time.time()
             return
 
         monitor_id = str(self.bot.config.get('core', {}).get('monitor_bot_id', '408785106942164992'))
