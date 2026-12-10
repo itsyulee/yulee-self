@@ -270,6 +270,61 @@ class AutobossAndFixesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(st["other_count"], 1)
         self.assertEqual(st["session_other_count"], 1)
 
+    async def test_markdown_bold_ticket_sync_and_auto_query_from_zero(self):
+        from modules.identity import IdentityManager
+
+        bot = FakeBot("900001")
+        bot.user.name = "wynwo"
+        bot.user.display_name = "wynwo"
+        bot.username = "wynwo"
+        bot.display_name = "wynwo"
+        bot.identifiers = ["wynwo", "<@900001>"]
+        bot.prefix = "o"
+        bot.active = True
+        bot.identity = IdentityManager(bot)
+        bot.is_message_for_me = lambda m, role="any", keyword=None: bot.identity.is_message_for_me(m, role, keyword)
+        bot.yulee_enqueue = AsyncMock()
+
+        cog = Boss(bot)
+        # Simulate stuck 0/3 state
+        cog.tickets = 0
+        cog._save_state()
+
+        # 1) Automatic ticket check command should enqueue "owo boss t"
+        sent = await cog.request_ticket_check(reason="test startup", min_gap=1.0)
+        self.assertTrue(sent)
+        bot.yulee_enqueue.assert_awaited_once()
+        self.assertEqual(bot.yulee_enqueue.call_args[0][0], "owo boss t")
+
+        # 2) Simulate exact OwO response from user's screenshot:
+        # "**wynwo**, you currently have **2/3** boss tickets!\nReplenishes <t:...:R>"
+        replenish_ts = int(time.time()) + 43200
+        embed = MagicMock()
+        embed.title = None
+        embed.author = None
+        embed.footer = None
+        embed.fields = []
+        embed.description = (
+            "<:bt:1><:bt:2><:bte:3>\n"
+            f"**wynwo**, you currently have **2/3** boss tickets!\n"
+            f"Replenishes <t:{replenish_ts}:R>"
+        )
+
+        msg = MagicMock()
+        msg.content = ""
+        msg.embeds = [embed]
+        msg.components = []
+        msg.flags = MagicMock(value=0)
+        msg.author = MagicMock(id=408785106942164992)
+        msg.guild = MagicMock(id=999999)
+        msg.guild.get_member = MagicMock(return_value=None)
+        msg.mentions = []
+        msg.reference = None
+
+        await cog.on_message(msg)
+        self.assertEqual(cog.tickets, 2)
+        self.assertEqual(int(cog.reset_at), replenish_ts)
+
 
 if __name__ == "__main__":
     unittest.main()

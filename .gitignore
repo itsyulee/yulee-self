@@ -137,3 +137,9 @@ config/accounts.json
 config/proxies.json
 config/settings_*.json
 config/giveaway_db*.json
+tests/test_boss_and_fixes.py
+dashboard/templates/index.html
+dashboard/static/js/dashboard.js
+dashboard/app.py
+core/bot.py
+cogs/boss.py

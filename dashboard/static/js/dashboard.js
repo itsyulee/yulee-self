@@ -132,6 +132,7 @@ function renderScheduler(states, bossStatus = null) {
                     is_boss: !!s.is_boss,
                     tickets: s.tickets,
                     max_tickets: s.max_tickets || 3,
+                    reset_at: s.reset_at || 0,
                     channels: s.channels || []
                 };
             } catch(e) {
@@ -157,7 +158,14 @@ function renderScheduler(states, bossStatus = null) {
                 if (tLeft > 0) {
                     statusHtml = `<span style="color:var(--success); font-size:0.8rem; font-weight:bold;"><span class="icon-svg" style="--icon: url('/static/assets/yulee_icons/sync.svg'); animation: spin 2s linear infinite;"></span> ACTIVE (${tLeft}/${tMax})</span>`;
                 } else {
-                    statusHtml = `<span style="color:#aaa; font-family:var(--font-mono); font-size:0.8rem;">0/${tMax} Vé</span>`;
+                    let resetHint = '';
+                    if (item.reset_at && item.reset_at > now) {
+                        const remSec = Math.max(0, Math.ceil(item.reset_at - now));
+                        const hrs = Math.floor(remSec / 3600);
+                        const mins = Math.floor((remSec % 3600) / 60);
+                        resetHint = hrs > 0 ? ` (${hrs}h ${mins}m)` : ` (${mins}m)`;
+                    }
+                    statusHtml = `<span style="color:#aaa; font-family:var(--font-mono); font-size:0.8rem;">0/${tMax} Vé${resetHint}</span>`;
                 }
             } else if (item.in_queue) {
                 statusHtml = `<span style="color:var(--success); font-size:0.8rem; font-weight:bold;"><span class="icon-svg" style="--icon: url('/static/assets/yulee_icons/sync.svg'); animation: spin 2s linear infinite;"></span> QUEUED</span>`;

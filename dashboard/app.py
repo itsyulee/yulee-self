@@ -228,6 +228,7 @@ def stats():
                             'in_queue': False,
                             'tickets': getattr(b.get_cog('Boss'), 'tickets', 3),
                             'max_tickets': getattr(b.get_cog('Boss'), 'MAX_TICKETS', 3),
+                            'reset_at': getattr(b.get_cog('Boss'), 'reset_at', 0),
                             'channels': list(getattr(b.get_cog('Boss'), 'target_channels', [])),
                         }
                     }

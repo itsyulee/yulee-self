@@ -403,7 +403,7 @@ class YuleeBot(commands.Bot):
         known = ['hunt', 'battle', 'curse', 'huntbot', 'daily', 'cookie',
                 'quest', 'checklist', 'cl', 'weekly', 'cf', 'slots', 'bj', 'blackjack', 'autohunt', 'upgrade',
                 'sacrifice', 'team', 'zoo', 'use', 'inv', 'sell', 'crate',
-                'lootbox', 'run', 'pup', 'piku','pray']
+                'lootbox', 'run', 'pup', 'piku', 'pray', 'boss']
         
         if self.shortforms:
             for sf in self.shortforms.values():
